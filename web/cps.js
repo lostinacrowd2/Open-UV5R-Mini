@@ -690,12 +690,17 @@ function buildFilePane() {
     try {
       const rows = Cps.channelsFromCsv(await f.text());
       if (!rows.length) throw new Error('no channel rows in it');
+      const sql = Cps.defaultSquelch(state.cp);
       let placed = 0, moved = 0;
       snapshot();
       ({ placed, moved } = Cps.applyCsv(state.cp, rows));
       state.ready = true;
       changed();
-      paneMsg(`${placed} channel(s) imported${moved ? ', ' + moved + ' to the first free places' : ''}.`, 'good', 'cps-pane-msg-file');
+      const where = moved ? ', ' + moved + ' to the first free places' : '';
+      const level = sql === null
+        ? ' No squelch was read from the radio, so each channel keeps the side\'s instead of 0.'
+        : ` Squelch ${sql}, the radio's.`;
+      paneMsg(`${placed} channel(s) imported${where}.${level}`, 'good', 'cps-pane-msg-file');
     } catch (e) {
       paneMsg('That file was not imported: ' + e.message, 'bad', 'cps-pane-msg-file');
     }
@@ -880,7 +885,8 @@ function renderEditor() {
           <label class="cps-field"><span>Step</span><select id="ce-step"></select></label>
           <label class="cps-field"><span>Squelch</span><select id="ce-sql"></select></label>
           <p class="small">These three live in bytes 16 to 19, which CHIRP leaves alone. On a channel that has none
-            of them the page keeps those bytes as they are until you change one.</p>
+            of them the page keeps those bytes as they are until you change one. Squelch "Side's" leaves the level
+            to that side, the same as a channel with no squelch of its own.</p>
         </details>
       </div>
       <p id="ce-msg" class="msg" aria-live="polite"></p>
@@ -894,6 +900,7 @@ function renderEditor() {
     Cps.MODULATION.forEach((m, i) => $('ce-mod').append(new Option(m, i)));
     Cps.STEPS.forEach((s, i) => $('ce-step').append(new Option((s / 100).toFixed(2) + ' kHz', i)));
     for (let i = 0; i <= 9; i++) $('ce-sql').append(new Option(String(i), i));
+    $('ce-sql').append(new Option("Side's", 15));
     Cps.PTT_ID.forEach((t, i) => $('ce-ptt').append(new Option(t, i)));
 
     $('ce-close').addEventListener('click', closeEditor);

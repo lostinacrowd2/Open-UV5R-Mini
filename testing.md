@@ -712,6 +712,7 @@ Needs a zone table in the radio (MM9PDY's MMZ1 format, written over the programm
 - [ ] CHIRP's own download afterwards: the channels are as the page has them, and its upload still works
 - [ ] Settings, DTMF and VFO: one change each, written, and the radio keeps them after a restart
 - [ ] A phone at 375 px: a row shows #, name, receive and a small shift and tone mark; the editor is a sheet over the page; the page does not scroll sideways
+- [ ] Import a CHIRP CSV after Read radio: every imported channel's squelch is the radio's (the active side's, or the Squelch setting if that side has none), not 0. A channel saved on the radio still uses that same level. Import before a read does not store squelch 0.
 
 ## CPS (Bluetooth)
 

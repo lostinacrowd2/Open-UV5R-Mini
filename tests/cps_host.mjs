@@ -366,6 +366,60 @@ test('a row without a Location goes in the first free slot', () => {
   assert.equal(r.placed, 1);
   assert.equal(Cps.getChannel(cp, 1).name, 'B');
 });
+test('CSV import stores the radio\'s squelch, not 0', () => {
+  const csv = 'Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,Mode,TStep,Skip,Comment,URCALL,RPT1CALL,RPT2CALL,DVCODE\r\n'
+    + '1,ONE,145.500000,,0.000000,,88.5,88.5,023,NN,FM,5.00,,,,\r\n'
+    + '2,TWO,146.520000,,0.000000,,88.5,88.5,023,NN,FM,,,,,\r\n';
+  const rows = Cps.channelsFromCsv(csv);
+  assert.equal(rows[0].ch.squelch, 15, 'the file itself does not choose squelch 0');
+  assert.equal(rows[0].ch.hasExt, true);
+  assert.equal(rows[1].ch.hasExt, false, 'a row with no step does not invent an extension');
+
+  const blank = Cps.blankCodeplug();
+  Cps.applyCsv(blank, Cps.channelsFromCsv(csv));
+  assert.equal(Cps.getChannel(blank, 0).squelch, 15, 'no radio read: not squelch 0');
+  assert.equal(Cps.defaultSquelch(blank), null);
+
+  const cp = Cps.blankCodeplug();
+  cp.settings[0x00] = 4;
+  cp.settings[0x03] = 2;
+  cp.vfo.set(Cps.encodeVfo(cp.vfo.subarray(0, 32), {
+    freq: 14550000, offset: 0, shift: 0, rxTone: 0, txTone: 0, power: 0, narrow: false, step: 4, squelch: 3,
+  }), 0);
+  cp.vfo.set(Cps.encodeVfo(cp.vfo.subarray(32, 64), {
+    freq: 43350000, offset: 0, shift: 0, rxTone: 0, txTone: 0, power: 0, narrow: false, step: 6, squelch: 5,
+  }), 32);
+  assert.equal(Cps.defaultSquelch(cp), 3, 'the active side\'s own level, not the shared byte');
+  Cps.applyCsv(cp, Cps.channelsFromCsv(csv));
+  const one = Cps.getChannel(cp, 0), two = Cps.getChannel(cp, 1);
+  assert.equal(one.squelch, 3);
+  assert.equal(one.hasExt, true);
+  assert.equal(one.step, Cps.STEPS.indexOf(500), '5.00 kHz from the file');
+  assert.equal(two.squelch, 3, 'a row with no step still gets the radio\'s squelch');
+  assert.equal(two.step, 4, 'and the active side\'s step');
+
+  cp.settings[0x18] = 1;
+  const other = Cps.blankCodeplug();
+  other.settings.set(cp.settings);
+  other.vfo.set(cp.vfo);
+  assert.equal(Cps.defaultSquelch(other), 5, 'side B when it is the active side');
+  Cps.applyCsv(other, Cps.channelsFromCsv(csv));
+  assert.equal(Cps.getChannel(other, 0).squelch, 5);
+  assert.equal(Cps.getChannel(other, 1).step, 6);
+
+  const shared = Cps.blankCodeplug();
+  shared.settings[0] = 0;
+  shared.settings[0x06] = 1;
+  assert.equal(Cps.defaultSquelch(shared), 0, 'squelch 0 is kept when the radio\'s setting really is 0');
+  const open = Cps.blankCodeplug();
+  open.settings[0] = 6;
+  open.settings[0x06] = 1;
+  Cps.applyCsv(open, Cps.channelsFromCsv(csv));
+  assert.equal(Cps.getChannel(open, 0).squelch, 6, 'the shared setting when neither VFO has its own');
+  assert.equal(Cps.validateChannel(Cps.getChannel(open, 0)).errors.length, 0);
+  assert.match(Cps.validateChannel(Cps.newChannel({ rx: 14550000, squelch: 15 })).errors.join(' '), /^$/);
+  assert.match(Cps.validateChannel(Cps.newChannel({ rx: 14550000, squelch: 12 })).errors.join(' '), /squelch/);
+});
 
 /* ------------------------------------------------------------------------------------------------------- backup */
 console.log('backup');

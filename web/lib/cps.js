@@ -564,7 +564,8 @@ export function validateChannel(ch, lock) {
   if (toneKind(ch.rxTone) === TONE_NONE && ch.rxTone) errors.push('The receive tone is not one the radio has.');
   if (toneKind(ch.txTone) === TONE_NONE && ch.txTone) errors.push('The transmit tone is not one the radio has.');
   if (ch.step > 8) errors.push('The step is not one the radio has.');
-  if (ch.squelch > 9) errors.push('The squelch is 0 to 9.');
+  // 15 is not a level: the radio keeps the side's squelch (channel_set: has_ext && squelch <= 9).
+  if (ch.squelch > 9 && ch.squelch !== 15) errors.push('The squelch is 0 to 9.');
   return { errors, warnings };
 }
 
@@ -1004,6 +1005,30 @@ export async function writeChanges(link, changes, { progress = () => {}, readBac
 
 /* ---------------------------------------------------------------------------------------------- CHIRP CSV */
 
+// The squelch SAVE CH writes is gVfo.squelch (channel_write in src/app/app.c). At power-on that is the
+// active side's own level when VFO byte 31 is 0xA0 + 0..9 (start_side), otherwise the shared Squelch
+// setting (settings byte 0, SET_SQUELCH). A codeplug that was never read from a radio has neither: null,
+// not squelch 0.
+export function defaultSquelch(cp) {
+  if (!cp?.settings || !cp?.vfo) return null;
+  const side = cp.settings.length > 0x18 && cp.settings[0x18] ? 1 : 0;
+  if (cp.vfo.length >= (side + 1) * 32) {
+    const v = decodeVfo(cp.vfo.subarray(side * 32, side * 32 + 32));
+    if (v && v.squelch <= 9) return v.squelch;
+  }
+  if (cp.settings.length && cp.settings[0] <= 9 && cp.settings.some(b => b !== 0)) return cp.settings[0];
+  return null;
+}
+
+// The active side's step, when its VFO record decodes. null if that side has no VFO.
+export function defaultStep(cp) {
+  if (!cp?.settings || !cp?.vfo) return null;
+  const side = cp.settings.length > 0x18 && cp.settings[0x18] ? 1 : 0;
+  if (cp.vfo.length < (side + 1) * 32) return null;
+  const v = decodeVfo(cp.vfo.subarray(side * 32, side * 32 + 32));
+  return v && v.step <= 8 ? v.step : null;
+}
+
 export const CSV_HEAD = ['Location', 'Name', 'Frequency', 'Duplex', 'Offset', 'Tone', 'rToneFreq', 'cToneFreq',
   'DtcsCode', 'DtcsPolarity', 'RxDtcsCode', 'CrossMode', 'Mode', 'TStep', 'Skip', 'Power', 'Comment', 'URCALL',
   'RPT1CALL', 'RPT2CALL', 'DVCODE'];            // chirp_common.Memory.CSV_FORMAT
@@ -1142,7 +1167,9 @@ export function channelsFromCsv(text) {
     const step = parseFloat(get(row, 'tstep'));
     if (Number.isFinite(step)) {
       const i = STEPS.findIndex(s => Math.abs(s / 100 - step) < 0.01);
-      if (i >= 0) { ch.hasExt = true; ch.step = i; ch.mod = 0; ch.squelch = 0; }
+      // CHIRP's CSV has no squelch column. Writing 0 here opened every imported channel.
+      // 15 is above 9, so the radio keeps the side's squelch until applyCsv stores the radio's level.
+      if (i >= 0) { ch.hasExt = true; ch.step = i; ch.mod = 0; ch.squelch = 15; }
     }
     const loc = parseInt(get(row, 'location'), 10);
     out.push({ slot: Number.isFinite(loc) && loc >= 1 && loc <= CHANNEL_COUNT ? loc - 1 : -1, ch });
@@ -1150,15 +1177,34 @@ export function channelsFromCsv(text) {
   return out;
 }
 
+// A channel from a CSV has no squelch of its own. Give it the radio's, the same level SAVE CH would
+// write, and keep a step the file named. With no radio level yet, leave squelch at 15 so it is not 0.
+function withRadioSquelch(ch, sql, stepOfSide) {
+  if (sql === null) return ch;
+  const keptStep = ch.hasExt && ch.step <= 8;
+  return {
+    ...ch,
+    hasExt: true,
+    mod: keptStep ? ch.mod : 0,
+    mode: keptStep ? ch.mode : 0,
+    modeIdx: keptStep ? ch.modeIdx : 0,
+    step: keptStep ? ch.step : (stepOfSide ?? (ch.step <= 8 ? ch.step : 1)),
+    squelch: sql,
+  };
+}
+
 // Put imported channels into a codeplug: each where its Location says, the others (and occupied places) in the
-// first free slots.
+// first free slots. Each one is given the radio's squelch (defaultSquelch) when the codeplug has one.
 export function applyCsv(cp, rows) {
+  const sql = defaultSquelch(cp);
+  const stepOfSide = defaultStep(cp);
   let placed = 0, moved = 0;
   for (const { slot, ch } of rows) {
+    const row = withRadioSquelch(ch, sql, stepOfSide);
     let at = slot >= 0 && channelAt(cp, slot)[0] === 0xFF ? slot : firstFreeSlot(cp);
     if (at < 0) break;
     if (slot >= 0 && at !== slot) moved++;
-    setChannel(cp, at, ch);
+    setChannel(cp, at, row);
     placed++;
   }
   return { placed, moved };
